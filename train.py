@@ -1,24 +1,36 @@
-"""Fine-tune metric learning trên CUB-200-2011.
+"""Fine-tune metric learning trên CUB-200-2011 hoặc DeepFashion-InShop.
 
 Protocol:
-  - Train: 100 lớp đầu của CUB, trong đó `--val_classes` lớp được tách làm validation
-    (chọn cấu hình / checkpoint tốt nhất theo val mAP@R, ổn định hơn R@1).
-  - Test: 100 lớp cuối, chỉ chạy MỘT lần ở cuối bằng checkpoint tốt nhất.
+  - CUB-200-2011 (--dataset cub):
+      Train: 100 lớp đầu (mặc định tách 20 lớp làm val), Test: 100 lớp cuối (query = gallery).
+  - DeepFashion-InShop (--dataset inshop):
+      Train: 3,997 mã sản phẩm (mặc định tách 400 mã làm val, đánh giá query = gallery trên val).
+      Test : tách riêng Query (14,218 ảnh) và Gallery (12,612 ảnh), báo cáo R@1,10,20,30,40,50 + mAP@R.
 
-Ví dụ:
-  # baseline cũ (augmentation cũ, BN không đóng băng)
-  python train.py --root CUB_200_2011 --backbone resnet50 --loss ms \
-      --dim 256 --lr_bb 1e-4 --epochs 25 --scale_min 0.5 --color_jitter 0 --name r50_ms_old
+Ví dụ chạy DeepFashion-InShop trên Kaggle:
+  # Chạy thử nhanh (smoke test) để kiểm tra đường dẫn và pipeline
+  python train.py --dataset inshop \
+      --root /kaggle/input/.../deepfashion-inshop-clothes-retrieval \
+      --partition_file /kaggle/input/.../list_eval_partition.txt \
+      --backbone resnet50 --loss proxy_anchor --smoke
 
-  # recipe đề xuất cho ResNet-50
-  python train.py --root CUB_200_2011 --backbone resnet50 --loss ms --freeze_bn \
-      --dim 512 --lr_bb 3e-5 --epochs 60 --p 32 --k 4 --name r50_ms_fbn
-  python train.py --root CUB_200_2011 --backbone resnet50 --loss proxy_anchor --freeze_bn \
-      --dim 512 --lr_bb 3e-5 --lr_proxy 1e-2 --epochs 60 --p 32 --k 4 --name r50_pa_fbn
+  # ResNet-50 + Proxy-Anchor (recipe vô địch từ CUB, chỉnh augmentation nhẹ cho thời trang)
+  python train.py --dataset inshop \
+      --root /kaggle/input/.../deepfashion-inshop-clothes-retrieval \
+      --partition_file /kaggle/input/.../list_eval_partition.txt \
+      --out_dir /kaggle/working --name inshop_r50_pa \
+      --backbone resnet50 --loss proxy_anchor --freeze_bn --pool avgmax \
+      --dim 512 --lr_bb 3e-5 --lr_head 1e-3 --lr_proxy 1e-2 \
+      --p 32 --k 4 --epochs 20 --size 320 --scale_min 0.5 --color_jitter 0.1 --multi_gpu
 
-  python train.py --root CUB_200_2011 --backbone dinov2_vits14 --loss proxy_anchor \
-      --dim 256 --lr_bb 5e-6 --lr_proxy 5e-3 --epochs 12 --name dino_pa
-  python train.py --root CUB_200_2011 --smoke      # chạy thử vài bước để bắt lỗi
+  # DINOv2-Small + Proxy-Anchor
+  python train.py --dataset inshop \
+      --root /kaggle/input/.../deepfashion-inshop-clothes-retrieval \
+      --partition_file /kaggle/input/.../list_eval_partition.txt \
+      --out_dir /kaggle/working --name inshop_dino_pa \
+      --backbone dinov2_vits14 --loss proxy_anchor \
+      --dim 256 --lr_bb 5e-6 --lr_head 1e-3 --lr_proxy 5e-3 \
+      --p 32 --k 4 --epochs 10 --size 322 --scale_min 0.5 --color_jitter 0.1 --multi_gpu
 """
 import argparse
 import json
@@ -31,9 +43,9 @@ import numpy as np
 import torch
 from pytorch_metric_learning import losses, miners
 
-from data import (CUBDataset, build_transform, make_train_loader, make_test_loader,
-                  subset_by_classes)
-from evaluate import evaluate
+from data import (CUBDataset, InShopDataset, build_transform, make_train_loader,
+                  make_test_loader, subset_by_classes)
+from evaluate import evaluate, evaluate_inshop
 from models import Embedder
 
 BACKBONES = {
@@ -44,7 +56,11 @@ BACKBONES = {
 
 def get_args():
     ap = argparse.ArgumentParser()
+    ap.add_argument("--dataset", choices=["cub", "inshop"], default="cub",
+                    help="bộ dữ liệu huấn luyện (mặc định: cub)")
     ap.add_argument("--root", required=True)
+    ap.add_argument("--partition_file", default=None,
+                    help="đường dẫn file list_eval_partition.txt (dùng khi --dataset inshop)")
     ap.add_argument("--out_dir", default=".", help="chứa results/ và checkpoints/")
     ap.add_argument("--name", default=None)
     ap.add_argument("--backbone", default="resnet50", help=f"{list(BACKBONES)} hoặc tên timm")
@@ -52,7 +68,7 @@ def get_args():
     ap.add_argument("--dim", type=int, default=256)
     ap.add_argument("--epochs", type=int, default=25)
     ap.add_argument("--iters_per_epoch", type=int, default=None,
-                    help="số batch mỗi epoch; mặc định = số ảnh train // (p*k) (~70 với 80 lớp)")
+                    help="số batch mỗi epoch; mặc định = số ảnh train // (p*k)")
     ap.add_argument("--p", type=int, default=16, help="số lớp / batch")
     ap.add_argument("--k", type=int, default=4, help="số ảnh / lớp")
     ap.add_argument("--size", type=int, default=224)
@@ -61,7 +77,8 @@ def get_args():
     ap.add_argument("--lr_proxy", type=float, default=1e-2)
     ap.add_argument("--wd", type=float, default=1e-4)
     ap.add_argument("--warmup", type=float, default=1.0, help="số epoch warmup")
-    ap.add_argument("--val_classes", type=int, default=20, help="0 = không dùng val, lấy epoch cuối")
+    ap.add_argument("--val_classes", type=int, default=None,
+                    help="0 = không dùng val, lấy epoch cuối; mặc định 20 (cub) / 400 (inshop)")
     ap.add_argument("--select_by", choices=["mAP@R", "R@1"], default="mAP@R",
                     help="metric val để chọn checkpoint")
     # ---- augmentation / tiền xử lý (data.py) ----
@@ -82,7 +99,12 @@ def get_args():
     a = ap.parse_args()
     a.backbone_timm = BACKBONES.get(a.backbone, a.backbone)
     a.lr_head = a.lr_head if a.lr_head is not None else 10 * a.lr_bb
-    a.name = a.name or f"{a.backbone}_{a.loss}_d{a.dim}"
+    if a.val_classes is None:
+        a.val_classes = 20 if a.dataset == "cub" else 400
+    default_name = f"{a.backbone}_{a.loss}_d{a.dim}"
+    if a.dataset != "cub":
+        default_name = f"{a.dataset}_{default_name}"
+    a.name = a.name or default_name
     if a.smoke:
         a.epochs, a.val_classes, a.name = 1, 10, a.name + "_smoke"
     return a
@@ -145,21 +167,43 @@ def main():
     # ---- dữ liệu: tách val theo LỚP (cố định seed 0 để mọi run dùng cùng split) ----
     train_tf = build_transform(True, a.size, scale_min=a.scale_min, color_jitter=a.color_jitter)
     eval_tf = build_transform(False, a.size, test_resize=a.test_resize)
-    full_train = CUBDataset(a.root, "train")
+
+    if a.dataset == "cub":
+        full_train = CUBDataset(a.root, "train")
+        test_ds = CUBDataset(a.root, "test", eval_tf)
+        query_ds = gallery_ds = None
+    else:
+        full_train = InShopDataset(a.root, "train", partition_file=a.partition_file)
+        query_ds = InShopDataset(a.root, "query", partition_file=a.partition_file, transform=eval_tf)
+        gallery_ds = InShopDataset(a.root, "gallery", partition_file=a.partition_file, transform=eval_tf)
+        test_ds = None
+
     classes = sorted(set(full_train.labels))
     val_c = random.Random(0).sample(classes, a.val_classes) if a.val_classes > 0 else []
     tr_c = [c for c in classes if c not in val_c]
     train_ds = subset_by_classes(full_train, tr_c, train_tf)
     val_ds = subset_by_classes(full_train, val_c, eval_tf) if val_c else None
-    test_ds = CUBDataset(a.root, "test", eval_tf)
-    print(f"train {len(train_ds)} ảnh/{len(tr_c)} lớp | val {len(val_ds) if val_ds else 0} ảnh/"
-          f"{len(val_c)} lớp | test {len(test_ds)} ảnh | device {device} | amp {use_amp}")
+
+    if a.dataset == "cub":
+        test_info = f"test {len(test_ds)} ảnh"
+    else:
+        test_info = f"query {len(query_ds)} ảnh / gallery {len(gallery_ds)} ảnh"
+    print(f"[{a.dataset}] train {len(train_ds)} ảnh/{len(tr_c)} lớp | "
+          f"val {len(val_ds) if val_ds else 0} ảnh/{len(val_c)} lớp | "
+          f"{test_info} | device {device} | amp {use_amp}")
 
     num_batches = 3 if a.smoke else a.iters_per_epoch
     train_loader = make_train_loader(train_ds, a.p, a.k, a.workers,
                                      num_batches=num_batches, seed=a.seed)
     val_loader = make_test_loader(val_ds, 64, a.workers) if val_ds else None
-    test_loader = make_test_loader(test_ds, 64, a.workers)
+    if a.dataset == "cub":
+        test_loader = make_test_loader(test_ds, 64, a.workers)
+        query_loader = gallery_loader = None
+    else:
+        test_loader = None
+        query_loader = make_test_loader(query_ds, 64, a.workers)
+        gallery_loader = make_test_loader(gallery_ds, 64, a.workers)
+
     print(f"{len(train_loader)} batch/epoch x {a.epochs} epoch = "
           f"{len(train_loader) * a.epochs} iteration | batch {a.p * a.k}")
 
@@ -240,12 +284,16 @@ def main():
     res_path.write_text(json.dumps(result, indent=2))  # ghi trước, phòng khi bước test lỗi
     if not a.smoke:
         model.load_state_dict(torch.load(ckpt_path, map_location=device)["model"])
-        result["test"] = evaluate(net, test_loader, device)
-        result["test_flip_tta"] = evaluate(net, test_loader, device, flip=True)
+        if a.dataset == "cub":
+            result["test"] = evaluate(net, test_loader, device)
+            result["test_flip_tta"] = evaluate(net, test_loader, device, flip=True)
+        else:
+            result["test"] = evaluate_inshop(net, query_loader, gallery_loader, device)
+            result["test_flip_tta"] = evaluate_inshop(net, query_loader, gallery_loader, device, flip=True)
         print(f"TEST (epoch {best_epoch}): " + " ".join(f"{k} {v:.2f}" for k, v in result["test"].items()))
         print(f"TEST + flip TTA     : " + " ".join(f"{k} {v:.2f}" for k, v in result["test_flip_tta"].items()))
-    (out / "results" / f"{a.name}.json").write_text(json.dumps(result, indent=2))
-    print("saved ->", out / "results" / f"{a.name}.json")
+    res_path.write_text(json.dumps(result, indent=2))
+    print("saved ->", res_path)
 
 
 if __name__ == "__main__":
