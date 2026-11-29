@@ -55,3 +55,54 @@ def evaluate(model, loader, device, flip: bool = False):
     out = recall_at_k(feats, labels)
     out["mAP@R"] = map_at_r(feats, labels)
     return out
+
+
+def eval_retrieval_qg(q_feats, q_labels, g_feats, g_labels,
+                      ks=(1, 10, 20, 30, 40, 50), chunk_size: int = 1024):
+    """Đánh giá tìm kiếm tách riêng Query và Gallery (chuẩn DeepFashion-InShop).
+
+    - Không xóa đường chéo vì Query và Gallery là 2 tập ảnh độc lập.
+    - Tính theo từng chunk query để tiết kiệm RAM và chạy nhanh.
+    - Trả về R@1, R@10, R@20, R@30, R@40, R@50 và mAP@R (với R = số ảnh cùng item_id trong gallery).
+    """
+    n_q, n_g = len(q_labels), len(g_labels)
+    num_cls = int(max(q_labels.max().item(), g_labels.max().item())) + 1
+    g_counts = torch.bincount(g_labels, minlength=num_cls)
+    R = g_counts[q_labels]                           # (n_q,)
+    max_r = int(R.max().item())
+    top_k = min(max(max(ks), max_r), n_g)
+
+    hit_sums = {k: 0.0 for k in ks}
+    ap_sum = 0.0
+    ranks = torch.arange(1, max_r + 1, dtype=torch.float32)
+
+    for start in range(0, n_q, chunk_size):
+        end = min(start + chunk_size, n_q)
+        sims = q_feats[start:end] @ g_feats.T        # (B, n_g)
+        idx = sims.topk(top_k, dim=1).indices        # (B, top_k)
+        q_y = q_labels[start:end, None]              # (B, 1)
+        match = (g_labels[idx] == q_y)               # (B, top_k)
+
+        for k in ks:
+            kk = min(k, top_k)
+            hit_sums[k] += match[:, :kk].any(dim=1).float().sum().item()
+
+        if max_r > 0:
+            m_r = match[:, :max_r].float()
+            r_chunk = R[start:end]
+            prec = m_r.cumsum(dim=1) / ranks
+            within_r = (ranks[None, :] <= r_chunk[:, None]).float()
+            ap = (prec * m_r * within_r).sum(dim=1) / r_chunk.clamp(min=1)
+            ap_sum += ap.sum().item()
+
+    out = {f"R@{k}": (hit_sums[k] / n_q) * 100 for k in ks}
+    out["mAP@R"] = (ap_sum / n_q) * 100
+    return out
+
+
+def evaluate_inshop(model, query_loader, gallery_loader, device,
+                    flip: bool = False, ks=(1, 10, 20, 30, 40, 50)):
+    """Trích xuất riêng Query & Gallery rồi tính Recall@K chuẩn In-Shop + mAP@R."""
+    q_feats, q_labels = extract(model, query_loader, device, flip=flip)
+    g_feats, g_labels = extract(model, gallery_loader, device, flip=flip)
+    return eval_retrieval_qg(q_feats, q_labels, g_feats, g_labels, ks=ks)

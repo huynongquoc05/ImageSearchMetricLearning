@@ -1,0 +1,111 @@
+{
+  "args": {
+    "root": "/kaggle/input/datasets/wenewone/cub2002011/CUB_200_2011",
+    "out_dir": "/kaggle/working",
+    "name": "r50_pa_final",
+    "backbone": "resnet50",
+    "loss": "proxy_anchor",
+    "dim": 512,
+    "epochs": 15,
+    "iters_per_epoch": null,
+    "p": 32,
+    "k": 4,
+    "size": 320,
+    "lr_bb": 3e-05,
+    "lr_head": 0.001,
+    "lr_proxy": 0.01,
+    "wd": 0.0001,
+    "warmup": 1.0,
+    "val_classes": 0,
+    "select_by": "mAP@R",
+    "scale_min": 0.25,
+    "color_jitter": 0.2,
+    "test_resize": "crop",
+    "pool": "avgmax",
+    "freeze_bn": true,
+    "multi_gpu": true,
+    "no_amp": false,
+    "workers": 4,
+    "seed": 0,
+    "smoke": false,
+    "backbone_timm": "resnet50"
+  },
+  "best_epoch": 15,
+  "history": [
+    {
+      "epoch": 1,
+      "loss": 11.521780501471625
+    },
+    {
+      "epoch": 2,
+      "loss": 8.478974268171523
+    },
+    {
+      "epoch": 3,
+      "loss": 7.252154180738661
+    },
+    {
+      "epoch": 4,
+      "loss": 6.355205535888672
+    },
+    {
+      "epoch": 5,
+      "loss": 5.739617485470242
+    },
+    {
+      "epoch": 6,
+      "loss": 5.460502317216661
+    },
+    {
+      "epoch": 7,
+      "loss": 5.033237436082628
+    },
+    {
+      "epoch": 8,
+      "loss": 4.856230756971571
+    },
+    {
+      "epoch": 9,
+      "loss": 4.4661505752139625
+    },
+    {
+      "epoch": 10,
+      "loss": 4.31229584481981
+    },
+    {
+      "epoch": 11,
+      "loss": 4.0856634140014645
+    },
+    {
+      "epoch": 12,
+      "loss": 3.8818088319566515
+    },
+    {
+      "epoch": 13,
+      "loss": 3.8221374458736843
+    },
+    {
+      "epoch": 14,
+      "loss": 3.835428312089708
+    },
+    {
+      "epoch": 15,
+      "loss": 3.721586921479967
+    }
+  ],
+  "train_minutes": 8.956777016321817,
+  "test": {
+    "R@1": 70.52667140960693,
+    "R@2": 81.07697367668152,
+    "R@4": 88.11613917350769,
+    "R@8": 92.79203414916992,
+    "mAP@R": 28.76078486442566
+  },
+  "test_flip_tta": {
+    "R@1": 72.65360951423645,
+    "R@2": 82.81566500663757,
+    "R@4": 89.21337127685547,
+    "R@8": 93.53477358818054,
+    "mAP@R": 30.547964572906494
+  }
+}

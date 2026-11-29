@@ -1,7 +1,8 @@
-"""CUB-200-2011 dataset + P x K sampler.
+"""Dataset (CUB-200-2011 & DeepFashion-InShop) + P x K sampler.
 
-Protocol chuẩn cho metric learning: lớp 1-100 để train, lớp 101-200 để test
-(test dùng các lớp chưa từng thấy lúc train).
+- CUB-200-2011: lớp 1-100 để train, lớp 101-200 để test (class-disjoint).
+- DeepFashion-InShop: đọc file list_eval_partition.txt chuẩn (52,712 ảnh .jpg),
+  tách 3 tập train / query / gallery và tự động khớp thư mục img_highres/ hoặc img/.
 """
 import copy
 import random
@@ -22,7 +23,7 @@ def build_transform(train: bool, size: int = 224, scale_min: float = 0.25,
       scale_min    : cận dưới của RandomResizedCrop (cũ: 0.5). 0.25 -> augmentation mạnh hơn,
                      giảm overfit vì tập train chỉ ~5.9k ảnh.
       color_jitter : độ mạnh brightness/contrast/saturation (0 = tắt). Không đổi hue,
-                     vì màu lông là đặc trưng phân biệt loài chim.
+                     vì màu lông/màu vải là đặc trưng phân biệt quan trọng.
     test:
       test_resize  : "crop" = Resize(size*256/224) + CenterCrop (như cũ, có thể cắt mất rìa)
                      "full" = Resize thẳng về (size, size), giữ toàn bộ ảnh (méo nhẹ tỉ lệ)
@@ -70,6 +71,91 @@ class CUBDataset(Dataset):
 
     def __getitem__(self, i):
         img = Image.open(self.paths[i]).convert("RGB")  # một số ảnh CUB là grayscale
+        if self.transform:
+            img = self.transform(img)
+        return img, self.labels[i]
+
+
+def _resolve_inshop_img_dir(root: Path) -> Path:
+    """Tự nhận diện thư mục chứa MEN/ và WOMEN/ (hỗ trợ cả img_highres/ trên Kaggle lẫn img/ gốc)."""
+    if (root / "img_highres").is_dir():
+        return root / "img_highres"
+    if (root / "img").is_dir():
+        return root / "img"
+    if (root / "MEN").is_dir() or (root / "WOMEN").is_dir():
+        return root
+    raise FileNotFoundError(
+        f"Không tìm thấy thư mục ảnh (img_highres/, img/, hoặc MEN/WOMEN) trong: {root}"
+    )
+
+
+def _resolve_inshop_partition(root: Path, partition_file) -> Path:
+    """Tìm file list_eval_partition.txt từ tham số truyền vào hoặc bên trong root."""
+    if partition_file is not None:
+        p = Path(partition_file)
+        if p.is_dir():
+            for cand in (p / "list_eval_partition.txt", p / "Eval" / "list_eval_partition.txt"):
+                if cand.is_file():
+                    return cand
+        if p.is_file():
+            return p
+        raise FileNotFoundError(f"Không tìm thấy file partition tại: {p}")
+    for cand in (root / "Eval" / "list_eval_partition.txt", root / "list_eval_partition.txt"):
+        if cand.is_file():
+            return cand
+    raise FileNotFoundError(
+        f"Không tìm thấy list_eval_partition.txt trong {root}. "
+        f"Hãy truyền đường dẫn file qua --partition_file."
+    )
+
+
+class InShopDataset(Dataset):
+    """DeepFashion In-Shop Clothes Retrieval (52,712 ảnh .jpg / 7,982 item_id).
+
+    - root          : thư mục chứa img_highres/ (hoặc trỏ thẳng vào img_highres/ hay img/).
+    - split         : "train" (25,882 ảnh), "query" (14,218 ảnh), hoặc "gallery" (12,612 ảnh).
+    - partition_file: đường dẫn tới list_eval_partition.txt (hoặc thư mục chứa nó).
+                      Đọc theo file này sẽ tự động bỏ qua toàn bộ ảnh *_segment.png.
+    """
+
+    def __init__(self, root, split: str, partition_file=None, transform=None):
+        assert split in ("train", "query", "gallery")
+        root = Path(root)
+        self.img_dir = _resolve_inshop_img_dir(root)
+        part_path = _resolve_inshop_partition(root, partition_file)
+
+        lines = [ln.strip() for ln in part_path.read_text().splitlines() if ln.strip()]
+        assert int(lines[0]) == 52712, (
+            f"File partition có {lines[0]} ảnh, không phải bản In-Shop chuẩn (52712 ảnh)!"
+        )
+
+        # Dùng chung bảng ánh xạ item_id -> label cho cả query và gallery để đảm bảo khớp nhãn 100%
+        target_group = {"train"} if split == "train" else {"query", "gallery"}
+        group_ids = set()
+        records = []
+        for line in lines[2:]:
+            rel_path, item_id, status = line.split()
+            if status in target_group:
+                group_ids.add(item_id)
+            if status == split:
+                sub_rel = rel_path[4:] if rel_path.startswith("img/") else rel_path
+                records.append((self.img_dir / sub_rel, item_id))
+
+        id2label = {item_id: idx for idx, item_id in enumerate(sorted(group_ids))}
+        self.paths = [p for p, _ in records]
+        self.labels = [id2label[item_id] for _, item_id in records]
+        self.transform = transform
+
+        assert self.paths and self.paths[0].is_file(), (
+            f"Không tìm thấy ảnh mẫu tại {self.paths[0] if self.paths else self.img_dir}. "
+            f"Hãy kiểm tra lại đường dẫn --root."
+        )
+
+    def __len__(self):
+        return len(self.paths)
+
+    def __getitem__(self, i):
+        img = Image.open(self.paths[i]).convert("RGB")
         if self.transform:
             img = self.transform(img)
         return img, self.labels[i]

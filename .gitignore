@@ -3,7 +3,7 @@ cvpr2016_cub/
 segmentations/
 *.zip
 checkpoints/
-results/
+
 *.pt
 *.pth
 struct.txt

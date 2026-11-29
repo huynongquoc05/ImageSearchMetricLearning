@@ -1,0 +1,99 @@
+{
+  "args": {
+    "root": "/kaggle/input/datasets/wenewone/cub2002011/CUB_200_2011",
+    "out_dir": "/kaggle/working",
+    "name": "dino_pa_final",
+    "backbone": "dinov2_vits14",
+    "loss": "proxy_anchor",
+    "dim": 256,
+    "epochs": 12,
+    "iters_per_epoch": null,
+    "p": 32,
+    "k": 4,
+    "size": 322,
+    "lr_bb": 5e-06,
+    "lr_head": 0.001,
+    "lr_proxy": 0.005,
+    "wd": 0.0001,
+    "warmup": 1.0,
+    "val_classes": 0,
+    "select_by": "mAP@R",
+    "scale_min": 0.5,
+    "color_jitter": 0.1,
+    "test_resize": "crop",
+    "pool": null,
+    "freeze_bn": false,
+    "multi_gpu": true,
+    "no_amp": false,
+    "workers": 4,
+    "seed": 0,
+    "smoke": false,
+    "backbone_timm": "vit_small_patch14_dinov2.lvd142m"
+  },
+  "best_epoch": 12,
+  "history": [
+    {
+      "epoch": 1,
+      "loss": 11.425663375854493
+    },
+    {
+      "epoch": 2,
+      "loss": 6.856480577256945
+    },
+    {
+      "epoch": 3,
+      "loss": 4.97361372841729
+    },
+    {
+      "epoch": 4,
+      "loss": 4.077487548192342
+    },
+    {
+      "epoch": 5,
+      "loss": 3.5172526730431453
+    },
+    {
+      "epoch": 6,
+      "loss": 3.121029249827067
+    },
+    {
+      "epoch": 7,
+      "loss": 2.930219708548652
+    },
+    {
+      "epoch": 8,
+      "loss": 2.76559034453498
+    },
+    {
+      "epoch": 9,
+      "loss": 2.535964086320665
+    },
+    {
+      "epoch": 10,
+      "loss": 2.407159932454427
+    },
+    {
+      "epoch": 11,
+      "loss": 2.343922249476115
+    },
+    {
+      "epoch": 12,
+      "loss": 2.301529139942593
+    }
+  ],
+  "train_minutes": 6.74342238108317,
+  "test": {
+    "R@1": 87.86293268203735,
+    "R@2": 92.77515411376953,
+    "R@4": 95.05401849746704,
+    "R@8": 96.60702347755432,
+    "mAP@R": 55.455249547958374
+  },
+  "test_flip_tta": {
+    "R@1": 88.14989924430847,
+    "R@2": 92.8257942199707,
+    "R@4": 95.2565848827362,
+    "R@8": 96.59014344215393,
+    "mAP@R": 55.936259031295776
+  }
+}
