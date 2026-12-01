@@ -10,27 +10,19 @@ Protocol:
 Ví dụ chạy DeepFashion-InShop trên Kaggle:
   # Chạy thử nhanh (smoke test) để kiểm tra đường dẫn và pipeline
   python train.py --dataset inshop \
-      --root /kaggle/input/.../deepfashion-inshop-clothes-retrieval \
+      --root /kaggle/tmp/inshop_fast_448/img_highres \
       --partition_file /kaggle/input/.../list_eval_partition.txt \
-      --backbone resnet50 --loss proxy_anchor --smoke
+      --backbone resnet50 --loss proxy_anchor --freeze_bb_epochs 2 --smoke
 
-  # ResNet-50 + Proxy-Anchor (recipe vô địch từ CUB, chỉnh augmentation nhẹ cho thời trang)
+  # ResNet-50 + Proxy-Anchor (kết hợp khung chữ nhật 416x288 full + warm-up 2 pha)
   python train.py --dataset inshop \
-      --root /kaggle/input/.../deepfashion-inshop-clothes-retrieval \
+      --root /kaggle/tmp/inshop_fast_448/img_highres \
       --partition_file /kaggle/input/.../list_eval_partition.txt \
-      --out_dir /kaggle/working --name inshop_r50_pa \
+      --out_dir /kaggle/working --name inshop_r50_pa_416x288_ab \
       --backbone resnet50 --loss proxy_anchor --freeze_bn --pool avgmax \
-      --dim 512 --lr_bb 3e-5 --lr_head 1e-3 --lr_proxy 1e-2 \
-      --p 32 --k 4 --epochs 20 --size 320 --scale_min 0.5 --color_jitter 0.1 --multi_gpu
-
-  # DINOv2-Small + Proxy-Anchor
-  python train.py --dataset inshop \
-      --root /kaggle/input/.../deepfashion-inshop-clothes-retrieval \
-      --partition_file /kaggle/input/.../list_eval_partition.txt \
-      --out_dir /kaggle/working --name inshop_dino_pa \
-      --backbone dinov2_vits14 --loss proxy_anchor \
-      --dim 256 --lr_bb 5e-6 --lr_head 1e-3 --lr_proxy 5e-3 \
-      --p 32 --k 4 --epochs 10 --size 322 --scale_min 0.5 --color_jitter 0.1 --multi_gpu
+      --dim 512 --freeze_bb_epochs 2 --lr_bb 6e-5 --lr_head 1e-3 --lr_proxy 1e-2 \
+      --warmup 2 --p 64 --k 2 --epochs 32 --size 416 --size_w 288 --test_resize full \
+      --scale_min 0.45 --color_jitter 0.1 --val_classes 0 --multi_gpu
 """
 import argparse
 import json
@@ -74,12 +66,14 @@ def get_args():
     ap.add_argument("--size", type=int, default=224,
                     help="chiều cao ảnh (nếu không truyền --size_w thì là ảnh vuông size x size)")
     ap.add_argument("--size_w", type=int, default=None,
-                    help="chiều rộng ảnh cho khung chữ nhật (vd 384/256 cho R50, 392/266 cho DINOv2); None = ảnh vuông")
+                    help="chiều rộng ảnh cho khung chữ nhật (vd 416/288 cho R50, 392/266 cho DINOv2); None = ảnh vuông")
     ap.add_argument("--lr_bb", type=float, default=1e-4)
     ap.add_argument("--lr_head", type=float, default=None, help="mặc định = 10 x lr_bb")
     ap.add_argument("--lr_proxy", type=float, default=1e-2)
     ap.add_argument("--wd", type=float, default=1e-4)
     ap.add_argument("--warmup", type=float, default=1.0, help="số epoch warmup")
+    ap.add_argument("--freeze_bb_epochs", type=int, default=0,
+                    help="số epoch đầu khóa cứng backbone để warm-up head & proxy (0 = tắt, giữ nguyên hành vi cũ)")
     ap.add_argument("--val_classes", type=int, default=None,
                     help="0 = không dùng val, lấy epoch cuối; mặc định 20 (cub) / 400 (inshop)")
     ap.add_argument("--select_by", choices=["mAP@R", "R@1"], default="mAP@R",
@@ -109,7 +103,9 @@ def get_args():
         default_name = f"{a.dataset}_{default_name}"
     a.name = a.name or default_name
     if a.smoke:
-        a.epochs, a.val_classes, a.name = 1, 10, a.name + "_smoke"
+        a.epochs = 2 if a.freeze_bb_epochs > 0 else 1
+        a.freeze_bb_epochs = min(a.freeze_bb_epochs, 1)
+        a.val_classes, a.name = 10, a.name + "_smoke"
     return a
 
 
@@ -138,8 +134,10 @@ def freeze_bn_params(model):
                 p.requires_grad_(False)
 
 
-def set_train(model, freeze_bn):
+def set_train(model, freeze_bn, freeze_bb: bool = False):
     model.train()
+    if freeze_bb:
+        model.backbone.eval()
     if freeze_bn:
         for m in model.modules():
             if isinstance(m, torch.nn.modules.batchnorm._BatchNorm):
@@ -209,7 +207,8 @@ def main():
         gallery_loader = make_test_loader(gallery_ds, 64, a.workers)
 
     print(f"{len(train_loader)} batch/epoch x {a.epochs} epoch = "
-          f"{len(train_loader) * a.epochs} iteration | batch {a.p * a.k}")
+          f"{len(train_loader) * a.epochs} iteration | batch {a.p * a.k}"
+          + (f" | freeze_bb {a.freeze_bb_epochs} ep" if a.freeze_bb_epochs > 0 else ""))
 
     # ---- model, loss, optimizer ----
     model = Embedder(a.backbone_timm, dim=a.dim, pretrained=True, img_size=img_size,
@@ -221,10 +220,12 @@ def main():
         print(f"DataParallel trên {torch.cuda.device_count()} GPU")
     if a.freeze_bn:
         freeze_bn_params(model)
+    bb_params = [p for p in model.backbone.parameters() if p.requires_grad]
+
     loss_fn, miner = build_loss(a, len(tr_c))
     loss_fn = loss_fn.to(device)
 
-    groups = [{"params": [p for p in model.backbone.parameters() if p.requires_grad], "lr": a.lr_bb},
+    groups = [{"params": bb_params, "lr": a.lr_bb},
               {"params": list(model.head.parameters()), "lr": a.lr_head}]
     proxy_params = list(loss_fn.parameters())
     if proxy_params:  # ProxyAnchor: proxy là tham số học được
@@ -233,13 +234,25 @@ def main():
 
     total = a.epochs * len(train_loader)
     warm = int(a.warmup * len(train_loader))
+    freeze_steps = int(a.freeze_bb_epochs * len(train_loader))
 
     def lr_lambda(step):
         if step < warm:
             return (step + 1) / max(1, warm)
         return 0.5 * (1 + math.cos(math.pi * (step - warm) / max(1, total - warm)))
 
-    sched = torch.optim.lr_scheduler.LambdaLR(opt, lr_lambda)
+    def lr_lambda_bb(step):
+        if step < freeze_steps:
+            return 0.0
+        s = step - freeze_steps
+        rem = max(1, total - freeze_steps)
+        bb_warm = min(warm, rem)
+        if s < bb_warm:
+            return (s + 1) / max(1, bb_warm)
+        return 0.5 * (1 + math.cos(math.pi * (s - bb_warm) / max(1, rem - bb_warm)))
+
+    lambdas = [lr_lambda_bb if freeze_steps > 0 else lr_lambda] + [lr_lambda] * (len(groups) - 1)
+    sched = torch.optim.lr_scheduler.LambdaLR(opt, lambdas)
     scaler = make_scaler(use_amp)
 
     # ---- vòng train ----
@@ -251,7 +264,11 @@ def main():
 
     t0 = time.time()
     for ep in range(1, a.epochs + 1):
-        set_train(model, a.freeze_bn)
+        is_bb_frozen = ep <= a.freeze_bb_epochs
+        if a.freeze_bb_epochs > 0:
+            for p in bb_params:
+                p.requires_grad_(not is_bb_frozen)
+        set_train(model, a.freeze_bn, freeze_bb=is_bb_frozen)
         run_loss, n = 0.0, 0
         for x, y in train_loader:
             x, y = x.to(device, non_blocking=True), y.to(device, non_blocking=True)
@@ -266,7 +283,8 @@ def main():
             run_loss += loss.item()
             n += 1
         rec = {"epoch": ep, "loss": run_loss / max(1, n)}
-        msg = f"ep {ep:02d}/{a.epochs} | loss {rec['loss']:.4f}"
+        tag = " [bb frozen]" if is_bb_frozen else ""
+        msg = f"ep {ep:02d}/{a.epochs}{tag} | loss {rec['loss']:.4f}"
         if val_loader:
             rec["val"] = evaluate(net, val_loader, device)
             msg += f" | val {fmt(rec['val'])}"
