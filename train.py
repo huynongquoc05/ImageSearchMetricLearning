@@ -71,7 +71,10 @@ def get_args():
                     help="số batch mỗi epoch; mặc định = số ảnh train // (p*k)")
     ap.add_argument("--p", type=int, default=16, help="số lớp / batch")
     ap.add_argument("--k", type=int, default=4, help="số ảnh / lớp")
-    ap.add_argument("--size", type=int, default=224)
+    ap.add_argument("--size", type=int, default=224,
+                    help="chiều cao ảnh (nếu không truyền --size_w thì là ảnh vuông size x size)")
+    ap.add_argument("--size_w", type=int, default=None,
+                    help="chiều rộng ảnh cho khung chữ nhật (vd 384/256 cho R50, 392/266 cho DINOv2); None = ảnh vuông")
     ap.add_argument("--lr_bb", type=float, default=1e-4)
     ap.add_argument("--lr_head", type=float, default=None, help="mặc định = 10 x lr_bb")
     ap.add_argument("--lr_proxy", type=float, default=1e-2)
@@ -85,8 +88,8 @@ def get_args():
     ap.add_argument("--scale_min", type=float, default=0.25,
                     help="cận dưới scale của RandomResizedCrop (cũ: 0.5)")
     ap.add_argument("--color_jitter", type=float, default=0.2, help="0 = tắt ColorJitter")
-    ap.add_argument("--test_resize", choices=["crop", "full"], default="crop",
-                    help="crop = Resize+CenterCrop; full = Resize thẳng về size x size")
+    ap.add_argument("--test_resize", choices=["crop", "full", "pad"], default="crop",
+                    help="crop = Resize+CenterCrop; full = Resize thẳng về (H, W); pad = giữ tỷ lệ + đệm viền")
     ap.add_argument("--pool", default=None,
                     help="global pooling cho CNN, vd avgmax (= avg+max); bỏ qua với ViT")
     ap.add_argument("--freeze_bn", action="store_true", help="đóng băng BatchNorm (ResNet)")
@@ -165,8 +168,9 @@ def main():
     ckpt_path = out / "checkpoints" / f"{a.name}.pt"
 
     # ---- dữ liệu: tách val theo LỚP (cố định seed 0 để mọi run dùng cùng split) ----
-    train_tf = build_transform(True, a.size, scale_min=a.scale_min, color_jitter=a.color_jitter)
-    eval_tf = build_transform(False, a.size, test_resize=a.test_resize)
+    img_size = (a.size, a.size_w) if (a.size_w and a.size_w != a.size) else a.size
+    train_tf = build_transform(True, img_size, scale_min=a.scale_min, color_jitter=a.color_jitter)
+    eval_tf = build_transform(False, img_size, test_resize=a.test_resize)
 
     if a.dataset == "cub":
         full_train = CUBDataset(a.root, "train")
@@ -190,7 +194,7 @@ def main():
         test_info = f"query {len(query_ds)} ảnh / gallery {len(gallery_ds)} ảnh"
     print(f"[{a.dataset}] train {len(train_ds)} ảnh/{len(tr_c)} lớp | "
           f"val {len(val_ds) if val_ds else 0} ảnh/{len(val_c)} lớp | "
-          f"{test_info} | device {device} | amp {use_amp}")
+          f"{test_info} | size {img_size} | device {device} | amp {use_amp}")
 
     num_batches = 3 if a.smoke else a.iters_per_epoch
     train_loader = make_train_loader(train_ds, a.p, a.k, a.workers,
@@ -208,7 +212,7 @@ def main():
           f"{len(train_loader) * a.epochs} iteration | batch {a.p * a.k}")
 
     # ---- model, loss, optimizer ----
-    model = Embedder(a.backbone_timm, dim=a.dim, pretrained=True, img_size=a.size,
+    model = Embedder(a.backbone_timm, dim=a.dim, pretrained=True, img_size=img_size,
                      pool=a.pool).to(device)
     model.amp = use_amp
     net = model

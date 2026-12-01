@@ -42,12 +42,15 @@ def main():
     ap.add_argument("--bs", type=int, default=64)
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--size", type=int, default=224)
-    ap.add_argument("--test_resize", choices=["crop", "full"], default="crop")
+    ap.add_argument("--size_w", type=int, default=None,
+                    help="chiều rộng ảnh nếu dùng khung chữ nhật (H=--size, W=--size_w); None = ảnh vuông")
+    ap.add_argument("--test_resize", choices=["crop", "full", "pad"], default="crop")
     ap.add_argument("--out", default="results/baseline.json")
     a = ap.parse_args()
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    tf = build_transform(False, a.size, test_resize=a.test_resize)
+    img_size = (a.size, a.size_w) if (a.size_w and a.size_w != a.size) else a.size
+    tf = build_transform(False, img_size, test_resize=a.test_resize)
 
     if a.dataset == "cub":
         ds = CUBDataset(a.root, "test", tf)
@@ -66,7 +69,7 @@ def main():
     results = {}
     for name in a.backbones:
         timm_name = BACKBONES.get(name, name)
-        model = Embedder(timm_name, dim=None, pretrained=True, img_size=a.size).to(device)
+        model = Embedder(timm_name, dim=None, pretrained=True, img_size=img_size).to(device)
         if a.dataset == "cub":
             r = evaluate(model, loader, device)
         else:

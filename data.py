@@ -14,33 +14,82 @@ from torch.utils.data import Dataset, DataLoader, Sampler
 import torchvision.transforms as T
 
 MEAN, STD = (0.485, 0.456, 0.406), (0.229, 0.224, 0.225)
+_BILINEAR = getattr(Image, "Resampling", Image).BILINEAR
 
 
-def build_transform(train: bool, size: int = 224, scale_min: float = 0.25,
+class PadToSize:
+    """Resize giữ nguyên tỷ lệ khung hình gốc rồi đệm viền màu trung bình ImageNet
+    để vừa khít khung (h, w) mà không bị kéo méo vật thể."""
+
+    def __init__(self, size, fill=(124, 116, 104)):
+        self.h, self.w = (size, size) if isinstance(size, int) else (int(size[0]), int(size[1]))
+        self.fill = fill
+
+    def __call__(self, img: Image.Image) -> Image.Image:
+        iw, ih = img.size
+        scale = min(self.w / iw, self.h / ih)
+        nw, nh = max(1, int(round(iw * scale))), max(1, int(round(ih * scale)))
+        img = img.resize((nw, nh), _BILINEAR)
+        canvas = Image.new("RGB", (self.w, self.h), self.fill)
+        canvas.paste(img, ((self.w - nw) // 2, (self.h - nh) // 2))
+        return canvas
+
+
+class ResizeCover:
+    """Resize giữ nguyên tỷ lệ sao cho ảnh phủ kín khung (h, w) trước khi CenterCrop."""
+
+    def __init__(self, h: int, w: int):
+        self.h, self.w = h, w
+
+    def __call__(self, img: Image.Image) -> Image.Image:
+        iw, ih = img.size
+        scale = max(self.w / iw, self.h / ih)
+        nw, nh = max(self.w, int(round(iw * scale))), max(self.h, int(round(ih * scale)))
+        return img.resize((nw, nh), _BILINEAR)
+
+
+def build_transform(train: bool, size=224, scale_min: float = 0.25,
                     color_jitter: float = 0.2, test_resize: str = "crop"):
     """
+    size         : int -> ảnh vuông (size, size) như cũ (giữ nguyên 100% hành vi CUB).
+                   tuple (h, w) -> ảnh chữ nhật giữ tỷ lệ khung hình, vd (384, 256) / (392, 266).
     train:
       scale_min    : cận dưới của RandomResizedCrop (cũ: 0.5). 0.25 -> augmentation mạnh hơn,
                      giảm overfit vì tập train chỉ ~5.9k ảnh.
       color_jitter : độ mạnh brightness/contrast/saturation (0 = tắt). Không đổi hue,
                      vì màu lông/màu vải là đặc trưng phân biệt quan trọng.
     test:
-      test_resize  : "crop" = Resize(size*256/224) + CenterCrop (như cũ, có thể cắt mất rìa)
-                     "full" = Resize thẳng về (size, size), giữ toàn bộ ảnh (méo nhẹ tỉ lệ)
+      test_resize  : "crop" = Resize(256/224) + CenterCrop (mặc định như cũ)
+                     "full" = Resize thẳng về (h, w), không cắt rìa
+                     "pad"  = Letterbox padding giữ nguyên tuyệt đối tỷ lệ gốc trong khung (h, w)
     """
-    assert test_resize in ("crop", "full")
+    assert test_resize in ("crop", "full", "pad")
+    is_rect = isinstance(size, (tuple, list)) and int(size[0]) != int(size[1])
+    h, w = (size, size) if isinstance(size, int) else (int(size[0]), int(size[1]))
+
     if train:
-        tf = [T.RandomResizedCrop(size, scale=(scale_min, 1.0)),
-              T.RandomHorizontalFlip()]
+        if is_rect:
+            # Căn dải aspect ratio quanh tỷ lệ tự nhiên (w / h) để không kéo méo khung hình đứng
+            ar = w / h
+            crop = T.RandomResizedCrop((h, w), scale=(scale_min, 1.0),
+                                       ratio=(0.75 * ar, (4.0 / 3.0) * ar))
+        else:
+            crop = T.RandomResizedCrop(h, scale=(scale_min, 1.0))
+        tf = [crop, T.RandomHorizontalFlip()]
         if color_jitter > 0:
             tf.append(T.ColorJitter(brightness=color_jitter, contrast=color_jitter,
                                     saturation=color_jitter))
         tf += [T.ToTensor(), T.Normalize(MEAN, STD)]
         return T.Compose(tf)
+
     if test_resize == "full":
-        resize = [T.Resize((size, size))]
+        resize = [T.Resize((h, w))]
+    elif test_resize == "pad":
+        resize = [PadToSize((h, w))]
+    elif is_rect:
+        resize = [ResizeCover(int(h * 256 / 224), int(w * 256 / 224)), T.CenterCrop((h, w))]
     else:
-        resize = [T.Resize(int(size * 256 / 224)), T.CenterCrop(size)]
+        resize = [T.Resize(int(h * 256 / 224)), T.CenterCrop(h)]
     return T.Compose(resize + [T.ToTensor(), T.Normalize(MEAN, STD)])
 
 
