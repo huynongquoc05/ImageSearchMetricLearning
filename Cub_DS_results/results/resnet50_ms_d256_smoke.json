@@ -1,0 +1,59 @@
+{
+  "args": {
+    "root": "/kaggle/input/datasets/wenewone/cub2002011/CUB_200_2011",
+    "out_dir": "/kaggle/working/",
+    "name": "resnet50_ms_d256_smoke",
+    "backbone": "resnet50",
+    "loss": "ms",
+    "dim": 256,
+    "epochs": 1,
+    "iters_per_epoch": null,
+    "p": 16,
+    "k": 4,
+    "size": 320,
+    "lr_bb": 0.0001,
+    "lr_head": 0.001,
+    "lr_proxy": 0.01,
+    "wd": 0.0001,
+    "warmup": 1.0,
+    "val_classes": 10,
+    "select_by": "mAP@R",
+    "scale_min": 0.25,
+    "color_jitter": 0.2,
+    "test_resize": "crop",
+    "pool": "avgmax",
+    "freeze_bn": true,
+    "multi_gpu": true,
+    "no_amp": false,
+    "workers": 4,
+    "seed": 0,
+    "smoke": true,
+    "backbone_timm": "resnet50"
+  },
+  "best_epoch": 1,
+  "history": [
+    {
+      "epoch": 0,
+      "loss": null,
+      "val": {
+        "R@1": 89.29188251495361,
+        "R@2": 94.30052042007446,
+        "R@4": 98.27288389205933,
+        "R@8": 100.0,
+        "mAP@R": 47.50191271305084
+      }
+    },
+    {
+      "epoch": 1,
+      "loss": 0.7460704445838928,
+      "val": {
+        "R@1": 87.73747682571411,
+        "R@2": 94.6459412574768,
+        "R@4": 97.92746305465698,
+        "R@8": 99.30915236473083,
+        "mAP@R": 53.43374013900757
+      }
+    }
+  ],
+  "train_minutes": 0.13199708461761475
+}

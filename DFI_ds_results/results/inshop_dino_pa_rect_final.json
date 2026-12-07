@@ -1,0 +1,115 @@
+{
+  "args": {
+    "dataset": "inshop",
+    "root": "/kaggle/tmp/inshop_fast_448/img_highres",
+    "partition_file": "/kaggle/input/datasets/huynngquc/list-eval-partition/list_eval_partition.txt",
+    "out_dir": "/kaggle/working",
+    "name": "inshop_dino_pa_rect_final",
+    "backbone": "dinov2_vits14",
+    "loss": "proxy_anchor",
+    "dim": 256,
+    "epochs": 14,
+    "iters_per_epoch": null,
+    "p": 64,
+    "k": 2,
+    "size": 392,
+    "size_w": 266,
+    "lr_bb": 3.5e-06,
+    "lr_head": 0.0002,
+    "lr_proxy": 0.0025,
+    "wd": 0.0001,
+    "warmup": 3.0,
+    "freeze_bb_epochs": 0,
+    "val_classes": 0,
+    "select_by": "mAP@R",
+    "scale_min": 0.5,
+    "color_jitter": 0.05,
+    "test_resize": "pad",
+    "pool": null,
+    "freeze_bn": false,
+    "multi_gpu": true,
+    "no_amp": false,
+    "workers": 4,
+    "seed": 0,
+    "smoke": false,
+    "backbone_timm": "vit_small_patch14_dinov2.lvd142m"
+  },
+  "best_epoch": 14,
+  "history": [
+    {
+      "epoch": 1,
+      "loss": 12.233143008581482
+    },
+    {
+      "epoch": 2,
+      "loss": 8.389361114785222
+    },
+    {
+      "epoch": 3,
+      "loss": 5.420629101224465
+    },
+    {
+      "epoch": 4,
+      "loss": 3.7083024978637695
+    },
+    {
+      "epoch": 5,
+      "loss": 2.6237545255387182
+    },
+    {
+      "epoch": 6,
+      "loss": 1.9937446028879373
+    },
+    {
+      "epoch": 7,
+      "loss": 1.6264417525565271
+    },
+    {
+      "epoch": 8,
+      "loss": 1.3753771587173538
+    },
+    {
+      "epoch": 9,
+      "loss": 1.1900721570052724
+    },
+    {
+      "epoch": 10,
+      "loss": 1.04107202427222
+    },
+    {
+      "epoch": 11,
+      "loss": 0.9533986986273586
+    },
+    {
+      "epoch": 12,
+      "loss": 0.8816531203170814
+    },
+    {
+      "epoch": 13,
+      "loss": 0.8576675311173543
+    },
+    {
+      "epoch": 14,
+      "loss": 0.838182009092652
+    }
+  ],
+  "train_minutes": 33.051478215058644,
+  "test": {
+    "R@1": 91.60922773948515,
+    "R@10": 98.13616542411027,
+    "R@20": 98.82543255028837,
+    "R@30": 99.02236601491067,
+    "R@40": 99.1700661133774,
+    "R@50": 99.26853284568857,
+    "mAP@R": 68.64603289170748
+  },
+  "test_flip_tta": {
+    "R@1": 91.87649458432972,
+    "R@10": 98.15023210015474,
+    "R@20": 98.82543255028837,
+    "R@30": 99.03643269095512,
+    "R@40": 99.1700661133774,
+    "R@50": 99.3036995357997,
+    "mAP@R": 68.89001511206085
+  }
+}
